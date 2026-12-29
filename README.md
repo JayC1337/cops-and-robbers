@@ -11,8 +11,9 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 |---|---|---|
 | v0.1 | Smoke mod: chat broadcast on game start, role bookkeeping stub | **published as 1.0.0**, load + compile verified on a test instance |
 | v0.2 | Role election (first spawn = robber, rest police), kill hook (robber killed → police win), heat counter + tier thresholds 10/25/50, `CnR_AddHeat(amount, reason)` | uploaded as 1.0.1 – but still contained v0.1 code |
-| **v0.3** | + crime detection: 1 Hz poll of the robber's vehicle (`SCR_CompartmentAccessComponent.GetVehicle()`) → `[DISPATCH] Vehicle theft!` + heat 5; robber kills an AI → murder heat 3 | written, **unpublished** |
-| v0.4 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
+| v0.3 | + crime detection: 1 Hz poll of the robber's vehicle (`SCR_CompartmentAccessComponent.GetVehicle()`) → `[DISPATCH] Vehicle theft!` + heat 5; robber kills an AI → murder heat 3 | **published as 1.0.0** on the new item |
+| **v0.4** | + speeding: 1 Hz physics speed poll (`IEntity.GetPhysics().GetVelocity().Length() * 3.6`), over 80 km/h → `[DISPATCH] Speeding! … km/h` + heat 2, re-alert every 30 s | written, publishing as 1.0.1 |
+| v0.5 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
 
@@ -25,7 +26,7 @@ WORKSHOP.md                     English Workshop page text (title, summary, desc
 docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference)
 ```
 
-## What the mod does (v0.3)
+## What the mod does (v0.4)
 
 - `modded class SCR_BaseGameMode`, hooks `OnGameStart()`.
 - Server side: `GetOnPlayerSpawned().Insert(...)` → first player to spawn becomes the **robber**
@@ -36,6 +37,9 @@ docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference
   `GetGame().GetPlayerManager().GetPlayerControlledEntity(robberId)` → `ChimeraCharacter.Cast` →
   `SCR_CompartmentAccessComponent` → `GetVehicle()`. New vehicle → `[DISPATCH] Vehicle theft!
   The robber took a <prefab>.` + heat 5. Getting out resets the marker.
+- While the robber is in a vehicle, `CnR_Tick()` also reads `IEntity.GetPhysics().GetVelocity().Length() * 3.6`
+  (m/s → km/h): above `m_fCnRSpeedLimitKmh` (80.0) → `[DISPATCH] Speeding! The robber is doing <n> km/h (limit 80).`
+  + heat 2, then a 30 s re-alert cooldown while still speeding.
 - Chat output to all clients via broadcast RPC (`RplRcver.Broadcast`), displayed with
   `SCR_ChatPanelManager.GetInstance().OnNewMessage(text)`.
 - No prefabs, no assets, no configs → runs on **any** scenario whose game mode derives from
@@ -64,4 +68,4 @@ docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference
 
 - Role election is not yet coupled to spawn points/teleport/loadouts (v0.3 = bookkeeping + broadcast).
 - Crime broadcast goes to all players; the original only alerted police.
-- Robbery/bank, speed alerts, economy, own scenario = v0.4+.
+- Robbery/bank, economy, own scenario = v0.5+.
