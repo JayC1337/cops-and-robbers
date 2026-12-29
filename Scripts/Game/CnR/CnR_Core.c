@@ -1,15 +1,17 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.3)
+//! Cops and Robbers - prototype core (v0.4)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.3 scope:
+//! v0.4 scope:
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
 //!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
 //!  - crime detection: 1 Hz server poll of the robber's vehicle (SCR_CompartmentAccessComponent
 //!    .GetVehicle()) => vehicle theft heat + [DISPATCH] broadcast
+//!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
+//!    broadcast + heat, re-alerted every 30 s while still speeding
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
 //! No spawns, teleports, loadouts, economy or own scenario yet.
 //------------------------------------------------------------------------------------------------
@@ -21,6 +23,10 @@ modded class SCR_BaseGameMode
 	protected int m_iCnRHeat;
 	protected int m_iCnRTier;
 	protected IEntity m_pCnRLastVehicle;
+
+	// Speeding (km/h limit, re-alert cooldown in poll ticks i.e. seconds).
+	protected float m_fCnRSpeedLimitKmh;
+	protected int m_iCnRSpeedCooldown;
 
 	//------------------------------------------------------------------------------------------------
 	override void OnGameStart()
@@ -35,15 +41,17 @@ modded class SCR_BaseGameMode
 		m_iCnRHeat = 0;
 		m_iCnRTier = 0;
 		m_pCnRLastVehicle = null;
+		m_fCnRSpeedLimitKmh = 80.0;
+		m_iCnRSpeedCooldown = 0;
 
 		GetOnPlayerSpawned().Insert(CnR_OnPlayerSpawned);
 		GetOnPlayerKilled().Insert(CnR_OnPlayerKilled);
 
-		// Server-side crime polling (vehicle theft). 1 Hz is plenty for car swaps.
+		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
-		Print("[CnR] GameMode started (v0.3).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.3 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.4).", LogLevel.NORMAL);
+		CnR_Broadcast("[CnR] Cops and Robbers v0.4 - first player to spawn is the robber, everyone else is police.");
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -95,7 +103,7 @@ modded class SCR_BaseGameMode
 
 			Print("[CnR] Robber killed by player " + killerId + " (" + killerName + ")", LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] The robber was killed by %1. Police win the round.", killerName));
-			// Round reset / new robber election is v0.4 (needs round state).
+			// Round reset / new robber election is v0.5 (needs round state).
 			return;
 		}
 
@@ -108,7 +116,8 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! Server-only 1 Hz poll. Reports each vehicle the robber climbs into as a theft.
+	//! Server-only 1 Hz poll. Reports each vehicle the robber climbs into as a theft and
+	//! watches the speed of the vehicle the robber is currently in.
 	protected void CnR_Tick()
 	{
 		if (!Replication.IsServer())
@@ -122,6 +131,7 @@ modded class SCR_BaseGameMode
 		if (!robberChar)
 		{
 			m_pCnRLastVehicle = null;
+			m_iCnRSpeedCooldown = 0;
 			return;
 		}
 
@@ -130,17 +140,54 @@ modded class SCR_BaseGameMode
 			return;
 
 		IEntity vehicle = access.GetVehicle();
-		if (vehicle == m_pCnRLastVehicle)
-			return;
-
-		m_pCnRLastVehicle = vehicle;
 		if (!vehicle)
+		{
+			m_pCnRLastVehicle = null;
+			m_iCnRSpeedCooldown = 0;
 			return;
+		}
 
-		string vehicleName = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
-		Print("[CnR] Robber entered vehicle " + vehicleName, LogLevel.NORMAL);
-		CnR_Broadcast(string.Format("[DISPATCH] Vehicle theft! The robber took a %1.", vehicleName));
-		CnR_AddHeat(5, "vehicle theft");
+		// Theft: first tick the robber is in this vehicle.
+		if (vehicle != m_pCnRLastVehicle)
+		{
+			m_pCnRLastVehicle = vehicle;
+			string vehicleName = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
+			Print("[CnR] Robber entered vehicle " + vehicleName, LogLevel.NORMAL);
+			CnR_Broadcast(string.Format("[DISPATCH] Vehicle theft! The robber took a %1.", vehicleName));
+			CnR_AddHeat(5, "vehicle theft");
+		}
+
+		// Speeding: 1 Hz check, re-alert every 30 s while still over the limit.
+		if (m_iCnRSpeedCooldown > 0)
+			m_iCnRSpeedCooldown--;
+
+		if (m_iCnRSpeedCooldown <= 0)
+		{
+			float speedKmh = CnR_GetVehicleSpeedKmh(vehicle);
+			if (speedKmh > m_fCnRSpeedLimitKmh)
+			{
+				int speedInt = Math.Round(speedKmh);
+				Print("[CnR] Robber speeding: " + speedInt + " km/h (limit " + Math.Round(m_fCnRSpeedLimitKmh) + ")", LogLevel.NORMAL);
+				CnR_Broadcast(string.Format("[DISPATCH] Speeding! The robber is doing %1 km/h (limit %2).", speedInt, Math.Round(m_fCnRSpeedLimitKmh)));
+				CnR_AddHeat(2, "speeding");
+				m_iCnRSpeedCooldown = 30;
+			}
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Current speed of a vehicle in km/h (0 when the entity has no physics).
+	protected float CnR_GetVehicleSpeedKmh(IEntity vehicle)
+	{
+		if (!vehicle)
+			return 0.0;
+
+		Physics physics = vehicle.GetPhysics();
+		if (!physics)
+			return 0.0;
+
+		// GetVelocity() is in m/s.
+		return physics.GetVelocity().Length() * 3.6;
 	}
 
 	//------------------------------------------------------------------------------------------------
