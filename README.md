@@ -14,7 +14,7 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | **v0.3** | + crime detection: 1 Hz poll of the robber's vehicle (`SCR_CompartmentAccessComponent.GetVehicle()`) → `[DISPATCH] Vehicle theft!` + heat 5; robber kills an AI → murder heat 3 | written, **unpublished** |
 | v0.4 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
-**Addon GUID: `4979FDAAABCEACFF`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
+**Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
 
 ## Files
 
@@ -56,7 +56,7 @@ docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference
 
 1. Pull this repo on the Workbench machine (`git pull`).
 2. Open `CnR.gproj` in the Enfusion Workbench (Platform PC), let it recompile, publish to the
-   existing Workshop item `4979FDAAABCEACFF` with a new version number.
+   existing Workshop item `BAB0628772521366` with a new version number.
 3. Update `game.mods[0].version` in the server config to the new version, restart the LGSM
    instance (`./armarserver restart`), check the log for `[CnR]` lines and `SCRIPT (E)`.
 

@@ -1,7 +1,7 @@
 GameProject {
  ID "CopsAndRobbers"
- GUID "4979FDAAABCEACFF"
- TITLE "Cops and Robbers Proto"
+ GUID "BAB0628772521366"
+ TITLE "Cops and Robbers"
  Dependencies {
   "58D0FB3206B6F859"
  }
