@@ -1,0 +1,14 @@
+GameProject {
+ ID "CopsAndRobbers"
+ GUID "4979FDAAABCEACFF"
+ TITLE "Cops and Robbers Proto"
+ Dependencies {
+  "58D0FB3206B6F859"
+ }
+ Configurations {
+  GameProjectConfig PC {
+  }
+  GameProjectConfig HEADLESS {
+  }
+ }
+}

@@ -1,0 +1,67 @@
+# Cops and Robbers – Reforger prototype
+
+A rebuild of the classic Operation Flashpoint multiplayer mode **Cops and Robbers** (5.x, ~2003)
+for **Arma Reforger** (Enfusion, C#).
+Target: **one robber against everyone else as police**, vanilla content, server announces crimes
+(vehicle theft, robbery, murder) and the police unlock better gear as heat rises.
+
+## Status
+
+| Version | Content | Status |
+|---|---|---|
+| v0.1 | Smoke mod: chat broadcast on game start, role bookkeeping stub | **published as 1.0.0**, load + compile verified on a test instance |
+| v0.2 | Role election (first spawn = robber, rest police), kill hook (robber killed → police win), heat counter + tier thresholds 10/25/50, `CnR_AddHeat(amount, reason)` | uploaded as 1.0.1 – but still contained v0.1 code |
+| **v0.3** | + crime detection: 1 Hz poll of the robber's vehicle (`SCR_CompartmentAccessComponent.GetVehicle()`) → `[DISPATCH] Vehicle theft!` + heat 5; robber kills an AI → murder heat 3 | written, **unpublished** |
+| v0.4 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
+
+**Addon GUID: `4979FDAAABCEACFF`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
+
+## Files
+
+```
+CnR.gproj                       GameProject (GUID as above)
+Scripts/Game/CnR/CnR_Core.c     modded SCR_BaseGameMode: roles, crime detection, heat, RPC broadcast
+WORKSHOP.md                     English Workshop page text (title, summary, description)
+docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference)
+```
+
+## What the mod does (v0.3)
+
+- `modded class SCR_BaseGameMode`, hooks `OnGameStart()`.
+- Server side: `GetOnPlayerSpawned().Insert(...)` → first player to spawn becomes the **robber**
+  (player id stored), every other player is tracked as **police**; `[CnR]` log lines.
+- `GetOnPlayerKilled()` hook: robber killed → `[DISPATCH] The robber was killed by … Police win
+  the round.`; robber kills an AI → `[DISPATCH] The robber has killed someone.` + heat 3.
+- `CnR_Tick()` — 1 Hz poll via `GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true)`:
+  `GetGame().GetPlayerManager().GetPlayerControlledEntity(robberId)` → `ChimeraCharacter.Cast` →
+  `SCR_CompartmentAccessComponent` → `GetVehicle()`. New vehicle → `[DISPATCH] Vehicle theft!
+  The robber took a <prefab>.` + heat 5. Getting out resets the marker.
+- Chat output to all clients via broadcast RPC (`RplRcver.Broadcast`), displayed with
+  `SCR_ChatPanelManager.GetInstance().OnNewMessage(text)`.
+- No prefabs, no assets, no configs → runs on **any** scenario whose game mode derives from
+  `SCR_BaseGameMode` (currently hosted on vanilla *Combat Ops: Everon*).
+
+## API facts (from the SDK `gorillatools-org/arma-reforger-sdk`, not guessed)
+
+- `SCR_BaseGameMode` is replicated (uses `[RplProp()]` itself) → `[RplRpc(...)]` methods in a
+  `modded class` are allowed. Pattern: `scripts/Game/Network/RplTestComponent.c`.
+- `Rpc(RpcDo_Foo, arg)` sends from the server; `[RplRpc(RplChannel.Reliable, RplRcver.Broadcast)]`
+  runs on all clients, not on the server.
+- Events: `GetOnPlayerSpawned()` → `ScriptInvokerBase<SCR_BaseGameMode_PlayerIdAndEntity>`,
+  callback `void Foo(int playerId, IEntity controlledEntity)` (pattern: `SCR_SeizingComponent.c`).
+- `GetGame().GetPlayerManager().GetPlayerName(playerId)`, `string.Format` with `%1`…`%9`.
+- Chat: `SCR_ChatPanelManager.GetInstance().OnNewMessage(string)`.
+
+## Workflow (git → Workbench → server)
+
+1. Pull this repo on the Workbench machine (`git pull`).
+2. Open `CnR.gproj` in the Enfusion Workbench (Platform PC), let it recompile, publish to the
+   existing Workshop item `4979FDAAABCEACFF` with a new version number.
+3. Update `game.mods[0].version` in the server config to the new version, restart the LGSM
+   instance (`./armarserver restart`), check the log for `[CnR]` lines and `SCRIPT (E)`.
+
+## Open points
+
+- Role election is not yet coupled to spawn points/teleport/loadouts (v0.3 = bookkeeping + broadcast).
+- Crime broadcast goes to all players; the original only alerted police.
+- Robbery/bank, speed alerts, economy, own scenario = v0.4+.
