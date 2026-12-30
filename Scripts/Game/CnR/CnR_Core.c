@@ -1,10 +1,10 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.6)
+//! Cops and Robbers - prototype core (v0.7)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.6 scope:
+//! v0.7 scope:
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
 //!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
@@ -13,9 +13,10 @@
 //!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
 //!    broadcast + heat, re-alerted every 30 s while still speeding
 //!  - crime messages carry an approximate map grid (100 m, SCR_MapEntity.GetGridLabel)
-//!  - getaway car: a vanilla jeep (M151A2) is spawned next to the robber's spawn point
+//!  - town spawn: every player is teleported to Montignac, next to the mission-placed vehicles
+//!  - robber gets an M9 pistol + 3 magazines after the town teleport
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
-//! No spawns, teleports, loadouts, economy or own scenario yet (only the getaway car prefab).
+//! No own scenario, loadouts or economy yet.
 //------------------------------------------------------------------------------------------------
 modded class SCR_BaseGameMode
 {
@@ -29,6 +30,12 @@ modded class SCR_BaseGameMode
 	// Speeding (km/h limit, re-alert cooldown in poll ticks i.e. seconds).
 	protected float m_fCnRSpeedLimitKmh;
 	protected int m_iCnRSpeedCooldown;
+
+	// Town spawn anchors (collected from mission-placed vehicles near the town centre).
+	protected ref array<vector> m_aCnRTownAnchors;
+	protected int m_iCnRAnchorCursor;
+	protected int m_iCnRAnchorLimit;
+	protected float m_fCnRTownRadius;
 
 	//------------------------------------------------------------------------------------------------
 	override void OnGameStart()
@@ -45,6 +52,11 @@ modded class SCR_BaseGameMode
 		m_pCnRLastVehicle = null;
 		m_fCnRSpeedLimitKmh = 80.0;
 		m_iCnRSpeedCooldown = 0;
+		m_aCnRTownAnchors = {};
+		m_iCnRAnchorCursor = 0;
+		m_iCnRAnchorLimit = 12;
+		// Montignac (Everon) town centre, game coordinates (x east, z north) in metres.
+		m_fCnRTownRadius = 220.0;
 
 		GetOnPlayerSpawned().Insert(CnR_OnPlayerSpawned);
 		GetOnPlayerKilled().Insert(CnR_OnPlayerKilled);
@@ -52,8 +64,8 @@ modded class SCR_BaseGameMode
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
-		Print("[CnR] GameMode started (v0.6).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.6 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.7).", LogLevel.NORMAL);
+		CnR_Broadcast("[CnR] Cops and Robbers v0.7 - first player to spawn is the robber, everyone else is police.");
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -64,13 +76,14 @@ modded class SCR_BaseGameMode
 
 		string playerName = GetGame().GetPlayerManager().GetPlayerName(playerId);
 
+		// Every player is moved into the town (mission-placed cars stand there) shortly after spawning.
+		GetGame().GetCallqueue().CallLater(CnR_TeleportToTown, 1500, false, controlledEntity, playerId);
+
 		if (m_iCnRRobberId == 0)
 		{
 			m_iCnRRobberId = playerId;
 			Print("[CnR] Robber: player " + playerId + " (" + playerName + ")", LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] %1 is the robber. Everyone else is police.", playerName));
-			// Give the robber a getaway car a moment after his spawn was processed.
-			GetGame().GetCallqueue().CallLater(CnR_SpawnRobberCar, 1500, false);
 			return;
 		}
 
@@ -184,47 +197,128 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! Spawns a vanilla jeep next to the robber's spawn position (getaway car).
-	protected void CnR_SpawnRobberCar()
+	//! Teleports a freshly spawned player into the town, next to a mission-placed vehicle.
+	protected void CnR_TeleportToTown(IEntity playerEntity, int playerId)
 	{
 		if (!Replication.IsServer())
 			return;
 
-		if (m_iCnRRobberId == 0)
-			return;
-
-		ChimeraCharacter robberChar = ChimeraCharacter.Cast(GetGame().GetPlayerManager().GetPlayerControlledEntity(m_iCnRRobberId));
-		if (!robberChar)
+		IEntity ent = playerEntity;
+		if (!ent)
+			ent = GetGame().GetPlayerManager().GetPlayerControlledEntity(playerId);
+		if (!ent)
 		{
-			Print("[CnR] Getaway car: robber has no character yet.", LogLevel.WARNING);
+			Print("[CnR] Town spawn: no entity for player " + playerId + ".", LogLevel.WARNING);
 			return;
 		}
 
-		Resource carPrefab = Resource.Load("{94DE32169691AC34}Prefabs/Vehicles/Wheeled/M151A2/M151A2_transport_MERDC.et");
-		if (!carPrefab)
+		if (m_aCnRTownAnchors.IsEmpty())
+			CnR_BuildTownAnchors();
+
+		if (m_aCnRTownAnchors.IsEmpty())
 		{
-			Print("[CnR] Getaway car: prefab could not be loaded.", LogLevel.WARNING);
+			Print("[CnR] Town spawn: no anchors available.", LogLevel.WARNING);
 			return;
 		}
+
+		int idx = m_iCnRAnchorCursor % m_aCnRTownAnchors.Count();
+		m_iCnRAnchorCursor++;
+		vector pos = m_aCnRTownAnchors[idx];
+
+		ent.SetOrigin(pos);
+		Print("[CnR] Player " + playerId + " spawned in town near grid " + CnR_GetGridLabel(ent), LogLevel.NORMAL);
+
+		if (playerId == m_iCnRRobberId)
+			CnR_GiveRobberPistol(playerId);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Collects spawn anchors around the town centre: for every mission-placed vehicle within
+	//! m_fCnRTownRadius one spot ~2.8 m beside the car. Fallback: a small ring around the centre.
+	protected void CnR_BuildTownAnchors()
+	{
+		m_aCnRTownAnchors = {};
+
+		BaseWorld world = GetGame().GetWorld();
+		if (!world)
+			return;
+
+		vector centre = "4775 0 7094";  // Montignac, Everon (x east, z north, metres)
+		centre[1] = world.GetSurfaceY(centre[0], centre[2]);
+
+		world.QueryEntitiesBySphere(centre, m_fCnRTownRadius, CnR_CollectTownAnchor, null, EQueryEntitiesFlags.DYNAMIC);
+
+		if (!m_aCnRTownAnchors.IsEmpty())
+		{
+			Print("[CnR] Town spawn: " + m_aCnRTownAnchors.Count() + " anchors from vehicles near grid " + SCR_MapEntity.GetGridLabel(centre), LogLevel.NORMAL);
+			return;
+		}
+
+		Print("[CnR] Town spawn: no vehicles within " + m_fCnRTownRadius + " m of grid " + SCR_MapEntity.GetGridLabel(centre) + ", using centre fallback.", LogLevel.WARNING);
+		for (int i = 0; i < 8; i++)
+		{
+			float ang = i * 0.7853982;  // 45 degree steps
+			vector p = centre;
+			p[0] = centre[0] + Math.Cos(ang) * 6.0;
+			p[2] = centre[2] + Math.Sin(ang) * 6.0;
+			p[1] = world.GetSurfaceY(p[0], p[2]) + 0.3;
+			m_aCnRTownAnchors.Insert(p);
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! QueryEntitiesBySphere callback: one spawn anchor beside every vehicle, capped.
+	protected bool CnR_CollectTownAnchor(IEntity entity)
+	{
+		if (!entity)
+			return true;
+
+		if (m_aCnRTownAnchors.Count() >= m_iCnRAnchorLimit)
+			return true;
+
+		Vehicle vehicle = Vehicle.Cast(entity);
+		if (!vehicle)
+			return true;
 
 		vector mat[4];
-		robberChar.GetWorldTransform(mat);
-		// Park it 3 m to the side (local X axis) of the spawn point, same heading.
-		mat[3] = mat[3] + mat[0] * 3.0;
+		vehicle.GetWorldTransform(mat);
+		vector pos = mat[3] + mat[0] * 2.8;  // beside the car (local X axis)
+		pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]) + 0.3;
+		m_aCnRTownAnchors.Insert(pos);
+		return true;
+	}
 
-		EntitySpawnParams params = EntitySpawnParams();
-		params.TransformMode = ETransformMode.WORLD;
-		params.Transform = mat;
-
-		IEntity car = GetGame().SpawnEntityPrefab(carPrefab, GetGame().GetWorld(), params);
-		if (!car)
+	//------------------------------------------------------------------------------------------------
+	//! Gives the robber a vanilla M9 pistol and three magazines.
+	protected void CnR_GiveRobberPistol(int playerId)
+	{
+		ChimeraCharacter robberChar = ChimeraCharacter.Cast(GetGame().GetPlayerManager().GetPlayerControlledEntity(playerId));
+		if (!robberChar)
 		{
-			Print("[CnR] Getaway car: spawn failed.", LogLevel.WARNING);
+			Print("[CnR] Robber pistol: no character.", LogLevel.WARNING);
 			return;
 		}
 
-		string grid = CnR_GetGridLabel(car);
-		Print("[CnR] Getaway car spawned near grid " + grid, LogLevel.NORMAL);
+		SCR_InventoryStorageManagerComponent inventory = SCR_InventoryStorageManagerComponent.Cast(robberChar.FindComponent(SCR_InventoryStorageManagerComponent));
+		if (!inventory)
+		{
+			Print("[CnR] Robber pistol: no inventory component.", LogLevel.WARNING);
+			return;
+		}
+
+		Resource pistolPrefab = Resource.Load("{1353C6EAD1DCFE43}Prefabs/Weapons/Handguns/M9/Handgun_M9.et");
+		Resource magPrefab = Resource.Load("{9C05543A503DB80E}Prefabs/Weapons/Magazines/Magazine_9x19_M9_15rnd_Ball.et");
+		if (!pistolPrefab || !magPrefab)
+		{
+			Print("[CnR] Robber pistol: prefab could not be loaded.", LogLevel.WARNING);
+			return;
+		}
+
+		inventory.InsertItem(GetGame().SpawnEntityPrefab(pistolPrefab));
+		for (int i = 0; i < 3; i++)
+			inventory.InsertItem(GetGame().SpawnEntityPrefab(magPrefab));
+
+		Print("[CnR] Robber got an M9 pistol + 3 magazines.", LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
