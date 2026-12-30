@@ -37,6 +37,9 @@ modded class SCR_BaseGameMode
 	protected int m_iCnRAnchorLimit;
 	protected float m_fCnRTownRadius;
 
+	// Temporary diagnostic counter (vehicle scan on game start).
+	protected int m_iCnRDiagCount;
+
 	//------------------------------------------------------------------------------------------------
 	override void OnGameStart()
 	{
@@ -66,6 +69,10 @@ modded class SCR_BaseGameMode
 
 		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
 		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
+
+		// TEMP diagnostic: where are the mission vehicles on the map?
+		m_iCnRDiagCount = 0;
+		GetGame().GetCallqueue().CallLater(CnR_DiagScanVehicles, 12000, false);
 
 		Print("[CnR] GameMode started (v0.7).", LogLevel.NORMAL);
 		CnR_Broadcast("[CnR] Cops and Robbers v0.7 - first player to spawn is the robber, everyone else is police.");
@@ -288,6 +295,40 @@ modded class SCR_BaseGameMode
 		vector pos = mat[3] + mat[0] * 2.8;  // beside the car (local X axis)
 		pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]) + 0.3;
 		m_aCnRTownAnchors.Insert(pos);
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! TEMP diagnostic: scan the whole Everon map for vehicles and log them with grid labels.
+	protected void CnR_DiagScanVehicles()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		BaseWorld world = GetGame().GetWorld();
+		if (!world)
+			return;
+
+		m_iCnRDiagCount = 0;
+		vector centre = "6400 0 6400";
+		centre[1] = world.GetSurfaceY(centre[0], centre[2]);
+		world.QueryEntitiesBySphere(centre, 9000.0, CnR_DiagVehicle, null, EQueryEntitiesFlags.DYNAMIC);
+		Print("[CnR] DIAG vehicles total: " + m_iCnRDiagCount, LogLevel.NORMAL);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool CnR_DiagVehicle(IEntity entity)
+	{
+		Vehicle vehicle = Vehicle.Cast(entity);
+		if (!vehicle)
+			return true;
+
+		m_iCnRDiagCount++;
+		if (m_iCnRDiagCount <= 80)
+		{
+			string nm = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
+			Print("[CnR] DIAG vehicle " + nm + " grid " + CnR_GetGridLabel(vehicle), LogLevel.NORMAL);
+		}
 		return true;
 	}
 
