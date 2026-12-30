@@ -64,6 +64,9 @@ modded class SCR_BaseGameMode
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
+		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
+		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
+
 		Print("[CnR] GameMode started (v0.7).", LogLevel.NORMAL);
 		CnR_Broadcast("[CnR] Cops and Robbers v0.7 - first player to spawn is the robber, everyone else is police.");
 	}
