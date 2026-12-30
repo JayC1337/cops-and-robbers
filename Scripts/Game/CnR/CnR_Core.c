@@ -1,21 +1,23 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.9)
+//! Cops and Robbers - prototype core (v0.10)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.9 scope:
-//!  - role bookkeeping: first player to spawn = robber, everyone else = police
+//! v0.10 scope (after an Antigravity code review):
+//!  - role bookkeeping: first player to spawn = robber, everyone else = police; disconnect of the
+//!    robber resets the role (next spawner takes over)
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
-//!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
+//!  - kill hooks: OnPlayerKilled (player victims, suicide-aware) + OnControllableDestroyed (AI kills)
+//!    => police win message / murder heat + dispatch
 //!  - crime detection: 1 Hz server poll of the robber's vehicle (SCR_CompartmentAccessComponent
-//!    .GetVehicle()) => vehicle theft heat + [DISPATCH] broadcast
-//!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
-//!    broadcast + heat, re-alerted every 30 s while still speeding
+//!    .GetVehicle() -> Vehicle.Cast, only while piloting, character alive) => vehicle theft heat
+//!  - speeding: horizontal physics speed > 80 km/h => [DISPATCH] + heat, re-alert every 30 s
 //!  - crime messages carry a coarse region instead of a grid: "south of Montignac" / "in Kermovan"
-//!  - town spawn: every player is teleported to a RANDOM anchor beside a mission vehicle
-//!    (4 spots around each of the map's vehicles; SCR_Global.TeleportPlayer)
-//!  - robber gets an M9 pistol + 3 magazines if his loadout has no handgun yet
+//!    (2D distance to the nearest of 22 Everon locations)
+//!  - town spawn: every player is teleported to a RANDOM anchor beside a mission vehicle via an
+//!    owner-client RPC (SCR_Global.TeleportLocalPlayer) - the client owns character movement
+//!  - robber gets an M9 pistol + 3 magazines (TrySpawnPrefabToStorage) if his loadout has no M9
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
 //! No own scenario, loadouts or economy yet.
 //------------------------------------------------------------------------------------------------
@@ -61,11 +63,14 @@ modded class SCR_BaseGameMode
 		m_iCnRAnchorLimit = 32;
 		m_iCnRLastAnchor = -1;
 		// Whole-map scan for mission vehicles (Everon is roughly 12.8 x 12.8 km).
-		m_fCnRScanRadius = 9000.0;
+		m_fCnRScanRadius = 9200.0;
 		CnR_InitLocations();
 
 		GetOnPlayerSpawned().Insert(CnR_OnPlayerSpawned);
 		GetOnPlayerKilled().Insert(CnR_OnPlayerKilled);
+		GetOnControllableDestroyed().Insert(CnR_OnControllableDestroyed);
+		GetOnPlayerDisconnected().Insert(CnR_OnPlayerDisconnected);
+		GetOnGameEnd().Insert(CnR_OnGameEnd);
 
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
@@ -73,8 +78,15 @@ modded class SCR_BaseGameMode
 		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
 		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
 
-		Print("[CnR] GameMode started (v0.9).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.9 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.10).", LogLevel.NORMAL);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Stop the polling when the game mode ends.
+	protected void CnR_OnGameEnd()
+	{
+		GetGame().GetCallqueue().Remove(CnR_Tick);
+		GetGame().GetCallqueue().Remove(CnR_BuildTownAnchors);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -85,8 +97,8 @@ modded class SCR_BaseGameMode
 
 		string playerName = GetGame().GetPlayerManager().GetPlayerName(playerId);
 
-		// Every player is moved into the town (mission-placed cars stand there) shortly after spawning.
-		GetGame().GetCallqueue().CallLater(CnR_TeleportToTown, 1500, false, controlledEntity, playerId);
+		// Move every player to a random spawn anchor next to a mission vehicle shortly after spawning.
+		GetGame().GetCallqueue().CallLater(CnR_TeleportToTown, 1500, false, playerId);
 
 		if (m_iCnRRobberId == 0)
 		{
@@ -99,9 +111,10 @@ modded class SCR_BaseGameMode
 		if (playerId == m_iCnRRobberId)
 			return;
 
-		if (!m_aCnRCops.Contains(playerId))
-			m_aCnRCops.Insert(playerId);
+		if (m_aCnRCops.Contains(playerId))
+			return;
 
+		m_aCnRCops.Insert(playerId);
 		Print("[CnR] Cop: player " + playerId + " (" + playerName + ")", LogLevel.NORMAL);
 		CnR_Broadcast(string.Format("[DISPATCH] %1 joined the police. Police tier %2, heat %3.", playerName, m_iCnRTier, m_iCnRHeat));
 	}
@@ -123,24 +136,79 @@ modded class SCR_BaseGameMode
 
 		if (victimId == m_iCnRRobberId)
 		{
+			if (killerId == victimId)
+			{
+				Print("[CnR] Robber died (suicide).", LogLevel.NORMAL);
+				CnR_Broadcast("[DISPATCH] The robber has died. Police win the round.");
+				return;
+			}
+
 			string killerName = "unknown";
 			if (killerId > 0)
 				killerName = GetGame().GetPlayerManager().GetPlayerName(killerId);
 
 			Print("[CnR] Robber killed by player " + killerId + " (" + killerName + ")", LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] The robber was killed by %1. Police win the round.", killerName));
-			// Round reset / new robber election is v0.5 (needs round state).
+			// Round reset / new robber election needs round state (v1.x).
 			return;
 		}
 
 		if (killerId == m_iCnRRobberId)
 		{
-			IEntity robberEntity = GetGame().GetPlayerManager().GetPlayerControlledEntity(m_iCnRRobberId);
-			string place = CnR_GetLocationText(robberEntity);
+			IEntity victimEntity = instigatorContextData.GetVictimEntity();
+			string place = CnR_GetLocationText(victimEntity);
 			Print("[CnR] Robber killed victim (playerId " + victimId + ") - " + place, LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] The robber has killed someone, %1.", place));
 			CnR_AddHeat(3, "murder");
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! AI / non-player kills: GetOnPlayerKilled only fires for player victims.
+	protected void CnR_OnControllableDestroyed(SCR_InstigatorContextData instigatorContextData)
+	{
+		if (!Replication.IsServer())
+			return;
+
+		if (!instigatorContextData)
+			return;
+
+		if (m_iCnRRobberId == 0)
+			return;
+
+		// Player victims are handled by CnR_OnPlayerKilled.
+		if (instigatorContextData.GetVictimPlayerID() > 0)
+			return;
+
+		if (instigatorContextData.GetKillerPlayerID() != m_iCnRRobberId)
+			return;
+
+		IEntity victimEntity = instigatorContextData.GetVictimEntity();
+		if (!ChimeraCharacter.Cast(victimEntity))
+			return;  // vehicle / prop, not a person
+
+		string place = CnR_GetLocationText(victimEntity);
+		Print("[CnR] Robber killed an AI - " + place, LogLevel.NORMAL);
+		CnR_Broadcast(string.Format("[DISPATCH] The robber has killed someone, %1.", place));
+		CnR_AddHeat(3, "murder");
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void CnR_OnPlayerDisconnected(int playerId, KickCauseCode cause, int timeout)
+	{
+		if (!Replication.IsServer())
+			return;
+
+		m_aCnRCops.RemoveItem(playerId);
+
+		if (playerId != m_iCnRRobberId)
+			return;
+
+		Print("[CnR] Robber (player " + playerId + ") disconnected - next player to spawn becomes the robber.", LogLevel.NORMAL);
+		CnR_Broadcast("[DISPATCH] The robber left. The next player to spawn takes over as the robber.");
+		m_iCnRRobberId = 0;
+		m_pCnRLastVehicle = null;
+		m_iCnRSpeedCooldown = 0;
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -156,7 +224,7 @@ modded class SCR_BaseGameMode
 
 		IEntity robberEntity = GetGame().GetPlayerManager().GetPlayerControlledEntity(m_iCnRRobberId);
 		ChimeraCharacter robberChar = ChimeraCharacter.Cast(robberEntity);
-		if (!robberChar)
+		if (!robberChar || (robberChar.GetCharacterController() && robberChar.GetCharacterController().IsDead()))
 		{
 			m_pCnRLastVehicle = null;
 			m_iCnRSpeedCooldown = 0;
@@ -167,7 +235,9 @@ modded class SCR_BaseGameMode
 		if (!access)
 			return;
 
-		IEntity vehicle = access.GetVehicle();
+		// GetVehicle() also returns static turrets etc. - only real vehicles count.
+		IEntity vehicleEntity = access.GetVehicle();
+		Vehicle vehicle = Vehicle.Cast(vehicleEntity);
 		if (!vehicle)
 		{
 			m_pCnRLastVehicle = null;
@@ -175,12 +245,24 @@ modded class SCR_BaseGameMode
 			return;
 		}
 
-		// Theft: first tick the robber is in this vehicle.
-		if (vehicle != m_pCnRLastVehicle)
+		// Only while the robber is driving (not as a passenger in a cop/AI vehicle).
+		BaseCompartmentSlot compartment = access.GetCompartment();
+		if (compartment && !compartment.IsPiloting())
 		{
-			m_pCnRLastVehicle = vehicle;
-			string vehicleName = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
-			string theftPlace = CnR_GetLocationText(vehicle);
+			m_pCnRLastVehicle = null;
+			m_iCnRSpeedCooldown = 0;
+			return;
+		}
+
+		// Theft: first tick the robber is in this vehicle.
+		if (vehicleEntity != m_pCnRLastVehicle)
+		{
+			m_pCnRLastVehicle = vehicleEntity;
+			EntityPrefabData prefabData = vehicle.GetPrefabData();
+			string vehicleName = "vehicle";
+			if (prefabData && prefabData.GetPrefabName())
+				vehicleName = FilePath.StripPath(prefabData.GetPrefabName().GetPath());
+			string theftPlace = CnR_GetLocationText(vehicleEntity);
 			Print("[CnR] Robber entered vehicle " + vehicleName + " - " + theftPlace, LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] Vehicle theft! The robber took a %1, %2.", vehicleName, theftPlace));
 			CnR_AddHeat(5, "vehicle theft");
@@ -192,11 +274,11 @@ modded class SCR_BaseGameMode
 
 		if (m_iCnRSpeedCooldown <= 0)
 		{
-			float speedKmh = CnR_GetVehicleSpeedKmh(vehicle);
+			float speedKmh = CnR_GetVehicleSpeedKmh(vehicleEntity);
 			if (speedKmh > m_fCnRSpeedLimitKmh)
 			{
 				int speedInt = Math.Round(speedKmh);
-				string speedPlace = CnR_GetLocationText(vehicle);
+				string speedPlace = CnR_GetLocationText(vehicleEntity);
 				Print("[CnR] Robber speeding: " + speedInt + " km/h (limit " + Math.Round(m_fCnRSpeedLimitKmh) + ") - " + speedPlace, LogLevel.NORMAL);
 				CnR_Broadcast(string.Format("[DISPATCH] Speeding! The robber is doing %1 km/h (limit %2), %3.", speedInt, Math.Round(m_fCnRSpeedLimitKmh), speedPlace));
 				CnR_AddHeat(2, "speeding");
@@ -206,18 +288,17 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! Teleports a freshly spawned player into the town, next to a mission-placed vehicle.
-	protected void CnR_TeleportToTown(IEntity playerEntity, int playerId)
+	//! Teleports a freshly spawned player to a random spawn anchor next to a mission vehicle.
+	protected void CnR_TeleportToTown(int playerId)
 	{
 		if (!Replication.IsServer())
 			return;
 
-		IEntity ent = playerEntity;
-		if (!ent)
-			ent = GetGame().GetPlayerManager().GetPlayerControlledEntity(playerId);
-		if (!ent)
+		IEntity ent = GetGame().GetPlayerManager().GetPlayerControlledEntity(playerId);
+		ChimeraCharacter chr = ChimeraCharacter.Cast(ent);
+		if (!chr || (chr.GetCharacterController() && chr.GetCharacterController().IsDead()))
 		{
-			Print("[CnR] Town spawn: no entity for player " + playerId + ".", LogLevel.WARNING);
+			Print("[CnR] Town spawn: no live character for player " + playerId + ".", LogLevel.WARNING);
 			return;
 		}
 
@@ -230,26 +311,46 @@ modded class SCR_BaseGameMode
 			return;
 		}
 
-		// Random anchor every spawn (not a fixed order) - avoid the same spot twice in a row.
+		// Random anchor every spawn - avoid the same spot twice in a row.
 		int count = m_aCnRTownAnchors.Count();
-		int idx = Math.RandomInt(0, count - 1);
+		int idx = Math.RandomInt(0, count);
 		if (count > 1 && idx == m_iCnRLastAnchor)
 			idx = (idx + 1) % count;
 		m_iCnRLastAnchor = idx;
 		vector pos = m_aCnRTownAnchors[idx];
 
-		// entity.SetOrigin alone gets overwritten by the owning client - TeleportPlayer is the engine-safe way.
-		bool teleported = SCR_Global.TeleportPlayer(playerId, pos);
-		if (!teleported)
-		{
-			ent.SetOrigin(pos);
-			Print("[CnR] Town spawn: TeleportPlayer failed, used SetOrigin fallback.", LogLevel.WARNING);
-		}
+		// The client owns its character movement, so the teleport has to run on the owning client (RPC).
+		CnR_TeleportPlayer(playerId, pos);
 
-		Print("[CnR] Player " + playerId + " teleported to town near grid " + CnR_GetGridLabel(ent), LogLevel.NORMAL);
+		Print("[CnR] Player " + playerId + " teleport to " + CnR_DescribePosition(pos) + " (anchor " + idx + "/" + count + ").", LogLevel.NORMAL);
 
 		if (playerId == m_iCnRRobberId)
 			CnR_GiveRobberPistol(playerId);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Server only: ask the owning client to teleport its character (client-side movement authority).
+	void CnR_TeleportPlayer(int playerId, vector pos)
+	{
+		if (!Replication.IsServer())
+			return;
+
+		Rpc(RpcDo_CnR_Teleport, playerId, pos);
+
+		// Listen-server host: the local player is not reached by the broadcast RPC.
+		if (SCR_PlayerController.GetLocalPlayerId() == playerId)
+			SCR_Global.TeleportLocalPlayer(pos);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Client side: teleport only when this is our own player.
+	[RplRpc(RplChannel.Reliable, RplRcver.Broadcast)]
+	void RpcDo_CnR_Teleport(int playerId, vector pos)
+	{
+		if (SCR_PlayerController.GetLocalPlayerId() != playerId)
+			return;
+
+		SCR_Global.TeleportLocalPlayer(pos);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -258,6 +359,7 @@ modded class SCR_BaseGameMode
 	protected void CnR_BuildTownAnchors()
 	{
 		m_aCnRTownAnchors = {};
+		m_iCnRLastAnchor = -1;
 
 		BaseWorld world = GetGame().GetWorld();
 		if (!world)
@@ -296,16 +398,19 @@ modded class SCR_BaseGameMode
 			return true;
 
 		if (m_aCnRTownAnchors.Count() >= m_iCnRAnchorLimit)
-			return true;
+			return false;
 
 		Vehicle vehicle = Vehicle.Cast(entity);
 		if (!vehicle)
 			return true;
 
+		BaseWorld world = GetGame().GetWorld();
+		if (!world)
+			return false;
+
 		vector mat[4];
 		vehicle.GetWorldTransform(mat);
 
-		BaseWorld world = GetGame().GetWorld();
 		vector pos;
 		// 3 m around the car: right, left, behind, front (local X right, Z forward).
 		for (int i = 0; i < 4; i++)
@@ -347,27 +452,22 @@ modded class SCR_BaseGameMode
 			return;
 		}
 
-		Resource pistolPrefab = Resource.Load("{1353C6EAD1DCFE43}Prefabs/Weapons/Handguns/M9/Handgun_M9.et");
-		Resource magPrefab = Resource.Load("{9C05543A503DB80E}Prefabs/Weapons/Magazines/Magazine_9x19_M9_15rnd_Ball.et");
-		if (!pistolPrefab || !magPrefab)
-		{
-			Print("[CnR] Robber pistol: prefab could not be loaded.", LogLevel.WARNING);
-			return;
-		}
+		string pistolPath = "{1353C6EAD1DCFE43}Prefabs/Weapons/Handguns/M9/Handgun_M9.et";
+		string magPath = "{9C05543A503DB80E}Prefabs/Weapons/Magazines/Magazine_9x19_M9_15rnd_Ball.et";
 
 		// The mission loadout may already hand out an M9 + magazines - do not duplicate it then.
-		int existingM9 = inventory.CountItem(SCR_ResourceNamePredicate("{1353C6EAD1DCFE43}Prefabs/Weapons/Handguns/M9/Handgun_M9.et"), EStoragePurpose.PURPOSE_ANY);
+		int existingM9 = inventory.CountItem(SCR_ResourceNamePredicate(pistolPath), EStoragePurpose.PURPOSE_ANY);
 		if (existingM9 > 0)
 		{
 			Print("[CnR] Robber pistol: loadout already has an M9, skipping the grant.", LogLevel.NORMAL);
 			return;
 		}
 
-		inventory.InsertItem(GetGame().SpawnEntityPrefab(pistolPrefab));
-		for (int i = 0; i < 3; i++)
-			inventory.InsertItem(GetGame().SpawnEntityPrefab(magPrefab));
+		// TrySpawnPrefabToStorage spawns and inserts in one step and reports success.
+		bool gotPistol = inventory.TrySpawnPrefabToStorage(pistolPath, null, -1, EStoragePurpose.PURPOSE_ANY);
+		bool gotMags = inventory.TrySpawnPrefabToStorage(magPath, null, -1, EStoragePurpose.PURPOSE_ANY, null, 3);
 
-		Print("[CnR] Robber got an M9 pistol + 3 magazines.", LogLevel.NORMAL);
+		Print(string.Format("[CnR] Robber pistol grant: pistol=%1 mags=%2", gotPistol, gotMags), LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -422,7 +522,7 @@ modded class SCR_BaseGameMode
 		float bestDistSq = float.MAX;
 		for (int i = 0; i < count; i++)
 		{
-			float d = vector.DistanceSq(pos, m_aCnRLocPos[i]);
+			float d = vector.DistanceSqXZ(pos, m_aCnRLocPos[i]);
 			if (d < bestDistSq)
 			{
 				bestDistSq = d;
@@ -471,8 +571,9 @@ modded class SCR_BaseGameMode
 		if (!physics)
 			return 0.0;
 
-		// GetVelocity() is in m/s.
-		return physics.GetVelocity().Length() * 3.6;
+		// GetVelocity() is in m/s; horizontal part only (vertical falling/diving is not road speed).
+		vector v = physics.GetVelocity();
+		return Math.Sqrt(v[0] * v[0] + v[2] * v[2]) * 3.6;
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -536,5 +637,7 @@ modded class SCR_BaseGameMode
 			return;
 
 		Rpc(RpcDo_CnR_Broadcast, text);
+		// The broadcast RPC skips the sender - also show it locally (listen host / SP).
+		RpcDo_CnR_Broadcast(text);
 	}
 }
