@@ -12,7 +12,7 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | v0.1 | Smoke mod: chat broadcast on game start, role bookkeeping stub | **published as 1.0.0**, load + compile verified on a test instance |
 | v0.2 | Role election (first spawn = robber, rest police), kill hook (robber killed → police win), heat counter + tier thresholds 10/25/50, `CnR_AddHeat(amount, reason)` | uploaded as 1.0.1 – but still contained v0.1 code |
 | v0.3 | + crime detection: 1 Hz poll of the robber's vehicle (`SCR_CompartmentAccessComponent.GetVehicle()`) → `[DISPATCH] Vehicle theft!` + heat 5; robber kills an AI → murder heat 3 | **published as 1.0.0** on the new item |
-| **v0.4** | + speeding: 1 Hz physics speed poll (`IEntity.GetPhysics().GetVelocity().Length() * 3.6`), over 80 km/h → `[DISPATCH] Speeding! … km/h` + heat 2, re-alert every 30 s | written, publishing as 1.0.1 |
+| **v0.4** | + speeding: 1 Hz physics speed poll (`IEntity.GetPhysics().GetVelocity().Length() * 3.6`), over 80 km/h → `[DISPATCH] Speeding! … km/h` + heat 2, re-alert every 30 s | **published as 1.0.1**, live on the server |
 | v0.5 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
