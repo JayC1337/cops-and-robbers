@@ -19,7 +19,8 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | **v0.8** | fix: town teleport via `SCR_Global.TeleportPlayer` (plain `SetOrigin` was overwritten by the owning client); M9 grant skipped when the loadout already has an M9 | **published as 1.0.9**, live on the server |
 | **v0.9** | random spawn anchor per spawn out of 4 spots around every mission vehicle (whole-map scan, 28 anchors); crime messages use a coarse region ("south of Montignac" / "in Kermovan") instead of the 100 m grid | superseded by 1.0.10 |
 | **v0.10** | fixes from an Antigravity (`agy`) code review: AI kills via `OnControllableDestroyed` + suicide handling, client-side teleport via `RpcDo_CnR_Teleport` → `SCR_Global.TeleportLocalPlayer`, `CnR_Broadcast` local echo, M9 via `TrySpawnPrefabToStorage` + `CountItem`, 2D region distance (`vector.DistanceSqXZ`), `Math.RandomInt(0, count)` upper bound, driver-only + `Vehicle.Cast` + alive check in `CnR_Tick`, robber disconnect reset, callback cleanup on game end, horizontal-only speed | **published as 1.0.10**, live on the server |
-| v0.11 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
+| **v0.11** | fix: role check in the 1 Hz tick (`PlayerManager.GetPlayers`) — a reconnect into a persisted character skips `OnPlayerSpawned`, so missing roles + town teleport are ensured there | **published as 1.0.11**, live on the server |
+| v0.12 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
 
