@@ -13,7 +13,7 @@
 //!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
 //!    broadcast + heat, re-alerted every 30 s while still speeding
 //!  - crime messages carry an approximate map grid (100 m, SCR_MapEntity.GetGridLabel)
-//!  - town spawn: every player is teleported to Montignac, next to the mission-placed vehicles
+//!  - town spawn: every player is teleported to Kermovan, next to the mission-placed vehicles
 //!  - robber gets an M9 pistol + 3 magazines after the town teleport
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
 //! No own scenario, loadouts or economy yet.
@@ -36,9 +36,6 @@ modded class SCR_BaseGameMode
 	protected int m_iCnRAnchorCursor;
 	protected int m_iCnRAnchorLimit;
 	protected float m_fCnRTownRadius;
-
-	// Temporary diagnostic counter (vehicle scan on game start).
-	protected int m_iCnRDiagCount;
 
 	//------------------------------------------------------------------------------------------------
 	override void OnGameStart()
@@ -69,10 +66,6 @@ modded class SCR_BaseGameMode
 
 		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
 		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
-
-		// TEMP diagnostic: where are the mission vehicles on the map?
-		m_iCnRDiagCount = 0;
-		GetGame().GetCallqueue().CallLater(CnR_DiagScanVehicles, 12000, false);
 
 		Print("[CnR] GameMode started (v0.7).", LogLevel.NORMAL);
 		CnR_Broadcast("[CnR] Cops and Robbers v0.7 - first player to spawn is the robber, everyone else is police.");
@@ -253,7 +246,7 @@ modded class SCR_BaseGameMode
 		if (!world)
 			return;
 
-		vector centre = "4775 0 7094";  // Montignac, Everon (x east, z north, metres)
+		vector centre = "6359 0 9668";  // Kermovan, Everon (x east, z north, metres)
 		centre[1] = world.GetSurfaceY(centre[0], centre[2]);
 
 		world.QueryEntitiesBySphere(centre, m_fCnRTownRadius, CnR_CollectTownAnchor, null, EQueryEntitiesFlags.DYNAMIC);
@@ -277,7 +270,7 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! QueryEntitiesBySphere callback: one spawn anchor beside every vehicle, capped.
+	//! QueryEntitiesBySphere callback: spawn anchors around every vehicle (right, left, rear, front), capped.
 	protected bool CnR_CollectTownAnchor(IEntity entity)
 	{
 		if (!entity)
@@ -292,42 +285,27 @@ modded class SCR_BaseGameMode
 
 		vector mat[4];
 		vehicle.GetWorldTransform(mat);
-		vector pos = mat[3] + mat[0] * 2.8;  // beside the car (local X axis)
-		pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]) + 0.3;
-		m_aCnRTownAnchors.Insert(pos);
-		return true;
-	}
-
-	//------------------------------------------------------------------------------------------------
-	//! TEMP diagnostic: scan the whole Everon map for vehicles and log them with grid labels.
-	protected void CnR_DiagScanVehicles()
-	{
-		if (!Replication.IsServer())
-			return;
 
 		BaseWorld world = GetGame().GetWorld();
-		if (!world)
-			return;
-
-		m_iCnRDiagCount = 0;
-		vector centre = "6400 0 6400";
-		centre[1] = world.GetSurfaceY(centre[0], centre[2]);
-		world.QueryEntitiesBySphere(centre, 9000.0, CnR_DiagVehicle, null, EQueryEntitiesFlags.DYNAMIC);
-		Print("[CnR] DIAG vehicles total: " + m_iCnRDiagCount, LogLevel.NORMAL);
-	}
-
-	//------------------------------------------------------------------------------------------------
-	protected bool CnR_DiagVehicle(IEntity entity)
-	{
-		Vehicle vehicle = Vehicle.Cast(entity);
-		if (!vehicle)
-			return true;
-
-		m_iCnRDiagCount++;
-		if (m_iCnRDiagCount <= 80)
+		vector pos;
+		// 3 m around the car: right, left, behind, front (local X right, Z forward).
+		for (int i = 0; i < 4; i++)
 		{
-			string nm = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
-			Print("[CnR] DIAG vehicle " + nm + " grid " + CnR_GetGridLabel(vehicle), LogLevel.NORMAL);
+			if (m_aCnRTownAnchors.Count() >= m_iCnRAnchorLimit)
+				break;
+
+			pos = mat[3];
+			if (i == 0)
+				pos = pos + mat[0] * 3.0;
+			else if (i == 1)
+				pos = pos - mat[0] * 3.0;
+			else if (i == 2)
+				pos = pos - mat[2] * 3.0;
+			else
+				pos = pos + mat[2] * 3.0;
+
+			pos[1] = world.GetSurfaceY(pos[0], pos[2]) + 0.3;
+			m_aCnRTownAnchors.Insert(pos);
 		}
 		return true;
 	}
