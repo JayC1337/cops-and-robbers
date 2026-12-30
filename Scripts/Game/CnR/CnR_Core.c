@@ -1,8 +1,17 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.11)
+//! Cops and Robbers - prototype core (v0.12)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
+//!
+//! v0.12: "clean" mission support
+//!  - fixed spawn points: the scenario's SCR_SpawnPoint entities (Missions/CnR_CleanEveron.conf)
+//!    are snapped to the terrain at game start and picked at random (never the same twice in a row);
+//!    fallback: the built-in Everon town list
+//!  - spawn spot validation: a point occupied by a vehicle or a character is skipped
+//!    (fixes "spawned directly inside a car")
+//!  - AI purge: every 10 s non-player characters are deleted, so PvE scenarios (Combat Ops)
+//!    stay enemy-free too; the clean scenario has no AI to begin with
 //!
 //! v0.11: role check in the 1 Hz tick - a reconnect into a persisted character does not raise
 //! OnPlayerSpawned, so roles (and the town teleport) are ensured there as well.
@@ -37,11 +46,12 @@ modded class SCR_BaseGameMode
 	protected float m_fCnRSpeedLimitKmh;
 	protected int m_iCnRSpeedCooldown;
 
-	// Town spawn anchors (collected from mission-placed vehicles across the map).
-	protected ref array<vector> m_aCnRTownAnchors;
-	protected int m_iCnRAnchorLimit;
-	protected int m_iCnRLastAnchor;
-	protected float m_fCnRScanRadius;
+	// Fixed spawn points: last used index, spot validation for the teleport and AI purge state.
+	protected int m_iCnRLastSpawnIdx;
+	protected bool m_bCnRSpawnBlocked;
+	protected int m_iCnRPurgeCooldown;
+	protected int m_iCnRSnapVehicles;
+	protected IEntity m_pCnRIgnoreChar;
 
 	// Everon locations for the coarse position text ("south of Montignac").
 	protected ref array<string> m_aCnRLocNames;
@@ -62,11 +72,11 @@ modded class SCR_BaseGameMode
 		m_pCnRLastVehicle = null;
 		m_fCnRSpeedLimitKmh = 80.0;
 		m_iCnRSpeedCooldown = 0;
-		m_aCnRTownAnchors = {};
-		m_iCnRAnchorLimit = 32;
-		m_iCnRLastAnchor = -1;
-		// Whole-map scan for mission vehicles (Everon is roughly 12.8 x 12.8 km).
-		m_fCnRScanRadius = 9200.0;
+		m_iCnRLastSpawnIdx = -1;
+		m_bCnRSpawnBlocked = false;
+		m_iCnRPurgeCooldown = 3;  // first AI sweep 3 s after start
+		m_iCnRSnapVehicles = 0;
+		m_pCnRIgnoreChar = null;
 		CnR_InitLocations();
 
 		GetOnPlayerSpawned().Insert(CnR_OnPlayerSpawned);
@@ -78,10 +88,10 @@ modded class SCR_BaseGameMode
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
-		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
-		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
+		// Snap the mission's fixed spawn points to the terrain right away (before the first spawn).
+		CnR_InitSpawnPoints();
 
-		Print("[CnR] GameMode started (v0.11).", LogLevel.NORMAL);
+		Print("[CnR] GameMode started (v0.12).", LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -89,7 +99,7 @@ modded class SCR_BaseGameMode
 	protected void CnR_OnGameEnd()
 	{
 		GetGame().GetCallqueue().Remove(CnR_Tick);
-		GetGame().GetCallqueue().Remove(CnR_BuildTownAnchors);
+		GetGame().GetCallqueue().Remove(CnR_TeleportToTown);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -116,6 +126,8 @@ modded class SCR_BaseGameMode
 		if (m_iCnRRobberId == 0)
 		{
 			m_iCnRRobberId = playerId;
+			// A cop can be promoted to robber after the old robber disconnected - drop the cop entry.
+			m_aCnRCops.RemoveItem(playerId);
 			Print("[CnR] Robber: player " + playerId + " (" + playerName + ")", LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] %1 is the robber. Everyone else is police.", playerName));
 			return;
@@ -260,6 +272,17 @@ modded class SCR_BaseGameMode
 
 		CnR_EnsureRoles();
 
+		// Every 10 s: delete non-player characters (AI) a PvE scenario may have spawned.
+		if (m_iCnRPurgeCooldown > 0)
+		{
+			m_iCnRPurgeCooldown--;
+		}
+		else
+		{
+			m_iCnRPurgeCooldown = 10;
+			CnR_PurgeAI();
+		}
+
 		if (m_iCnRRobberId == 0)
 			return;
 
@@ -329,7 +352,9 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! Teleports a freshly spawned player to a random spawn anchor next to a mission vehicle.
+	//! Teleports a freshly spawned player to a random FIXED spawn point: the mission's SCR_SpawnPoint
+	//! entities if present (clean Everon scenario, where SCR_AutoSpawnLogic already spawns on one of
+	//! them - then the teleport is skipped), otherwise the built-in Everon town list.
 	protected void CnR_TeleportToTown(int playerId)
 	{
 		if (!Replication.IsServer())
@@ -343,30 +368,29 @@ modded class SCR_BaseGameMode
 			return;
 		}
 
-		if (m_aCnRTownAnchors.IsEmpty())
-			CnR_BuildTownAnchors();
+		// Always hand out the pistol, even if no teleport follows.
+		if (playerId == m_iCnRRobberId)
+			CnR_GiveRobberPistol(playerId);
 
-		if (m_aCnRTownAnchors.IsEmpty())
+		// The clean scenario has SCR_SpawnPoint entities: the vanilla spawn logic spawns natively on
+		// one of them, no teleport needed (and a teleport could move a car the player already entered).
+		if (CnR_IsOnSpawnPoint(ent.GetOrigin()))
 		{
-			Print("[CnR] Town spawn: no anchors available.", LogLevel.WARNING);
+			Print(string.Format("[CnR] Player %1 already spawned on a mission spawn point (%2).", playerId, CnR_DescribePosition(ent.GetOrigin())), LogLevel.NORMAL);
 			return;
 		}
 
-		// Random anchor every spawn - avoid the same spot twice in a row.
-		int count = m_aCnRTownAnchors.Count();
-		int idx = Math.RandomInt(0, count);
-		if (count > 1 && idx == m_iCnRLastAnchor)
-			idx = (idx + 1) % count;
-		m_iCnRLastAnchor = idx;
-		vector pos = m_aCnRTownAnchors[idx];
+		vector pos = CnR_PickSpawnPos(ent);
+		if (pos == "0 0 0")
+		{
+			Print("[CnR] Town spawn: no spawn points available.", LogLevel.WARNING);
+			return;
+		}
 
 		// The client owns its character movement, so the teleport has to run on the owning client (RPC).
 		CnR_TeleportPlayer(playerId, pos);
 
-		Print("[CnR] Player " + playerId + " teleport to " + CnR_DescribePosition(pos) + " (anchor " + idx + "/" + count + ").", LogLevel.NORMAL);
-
-		if (playerId == m_iCnRRobberId)
-			CnR_GiveRobberPistol(playerId);
+		Print(string.Format("[CnR] Player %1 teleport to %2 (%3 %4 %5).", playerId, CnR_DescribePosition(pos), Math.Round(pos[0]), Math.Round(pos[1]), Math.Round(pos[2])), LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -395,51 +419,57 @@ modded class SCR_BaseGameMode
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! Collects spawn anchors across the map: for every mission vehicle four spots 3 m around it
-	//! (one is picked at random per spawn). Fallback: a small ring around the Kermovan centre.
-	protected void CnR_BuildTownAnchors()
+	//! Called shortly after game start: snaps the mission's spawn points to the terrain surface (the
+	//! layer only carries X/Z) and logs how many fixed spawn points are available.
+	protected void CnR_InitSpawnPoints()
 	{
-		m_aCnRTownAnchors = {};
-		m_iCnRLastAnchor = -1;
+		if (!Replication.IsServer())
+			return;
 
 		BaseWorld world = GetGame().GetWorld();
 		if (!world)
 			return;
 
-		vector centre = "6400 0 6400";  // map centre for the whole-Everon scan
-		centre[1] = world.GetSurfaceY(centre[0], centre[2]);
-
-		world.QueryEntitiesBySphere(centre, m_fCnRScanRadius, CnR_CollectTownAnchor, null, EQueryEntitiesFlags.DYNAMIC);
-
-		if (!m_aCnRTownAnchors.IsEmpty())
+		int missionPoints = 0;
+		array<SCR_SpawnPoint> spawnPoints = SCR_SpawnPoint.GetSpawnPoints();
+		if (spawnPoints)
 		{
-			Print("[CnR] Town spawn: " + m_aCnRTownAnchors.Count() + " anchors from mission vehicles (random pick per spawn).", LogLevel.NORMAL);
-			return;
+			foreach (SCR_SpawnPoint sp : spawnPoints)
+			{
+				if (!sp)
+					continue;
+
+				vector p = sp.GetOrigin();
+				p[1] = world.GetSurfaceY(p[0], p[2]) + 0.2;
+				sp.SetOrigin(p);
+				missionPoints++;
+			}
 		}
 
-		vector town = "6359 0 9668";  // Kermovan, Everon (x east, z north, metres)
-		town[1] = world.GetSurfaceY(town[0], town[2]);
-		Print("[CnR] Town spawn: no vehicles found on the map, using Kermovan centre fallback.", LogLevel.WARNING);
-		for (int i = 0; i < 8; i++)
+		Print(string.Format("[CnR] Fixed spawn points: %1 mission SCR_SpawnPoint entities, %2 town fallback points.", missionPoints, m_aCnRLocPos.Count()), LogLevel.NORMAL);
+
+		// Terrain heights for the built-in town list (useful to bake real Y values into layers later).
+		string heights = "";
+		foreach (vector loc : m_aCnRLocPos)
 		{
-			float ang = i * 0.7853982;  // 45 degree steps
-			vector p = town;
-			p[0] = town[0] + Math.Cos(ang) * 6.0;
-			p[2] = town[2] + Math.Sin(ang) * 6.0;
-			p[1] = world.GetSurfaceY(p[0], p[2]) + 0.3;
-			m_aCnRTownAnchors.Insert(p);
+			if (!heights.IsEmpty())
+				heights += ", ";
+			heights += string.Format("%1", Math.Round(world.GetSurfaceY(loc[0], loc[2])));
 		}
+		Print("[CnR] Town surface heights: " + heights, LogLevel.NORMAL);
+
+		// Vehicles placed in the mission layers only carry X/Z too - lift them onto the terrain.
+		m_iCnRSnapVehicles = 0;
+		world.QueryEntitiesBySphere("6400 150 6400", 12000, CnR_SnapVehicleCallback, null, EQueryEntitiesFlags.DYNAMIC);
+		if (m_iCnRSnapVehicles > 0)
+			Print("[CnR] Snapped " + m_iCnRSnapVehicles + " vehicle(s) onto the terrain.", LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
-	//! QueryEntitiesBySphere callback: spawn anchors around every vehicle (right, left, rear, front), capped.
-	protected bool CnR_CollectTownAnchor(IEntity entity)
+	protected bool CnR_SnapVehicleCallback(IEntity entity)
 	{
 		if (!entity)
 			return true;
-
-		if (m_aCnRTownAnchors.Count() >= m_iCnRAnchorLimit)
-			return false;
 
 		Vehicle vehicle = Vehicle.Cast(entity);
 		if (!vehicle)
@@ -447,32 +477,173 @@ modded class SCR_BaseGameMode
 
 		BaseWorld world = GetGame().GetWorld();
 		if (!world)
-			return false;
+			return true;
 
-		vector mat[4];
-		vehicle.GetWorldTransform(mat);
-
-		vector pos;
-		// 3 m around the car: right, left, behind, front (local X right, Z forward).
-		for (int i = 0; i < 4; i++)
+		vector p = vehicle.GetOrigin();
+		float surfaceY = world.GetSurfaceY(p[0], p[2]);
+		// Only lift vehicles that are below the terrain (layer files carry X/Z only); leave normal
+		// mission vehicles (bridges, helipads, coastal) untouched.
+		if (p[1] < surfaceY - 0.5)
 		{
-			if (m_aCnRTownAnchors.Count() >= m_iCnRAnchorLimit)
-				break;
-
-			pos = mat[3];
-			if (i == 0)
-				pos = pos + mat[0] * 3.0;
-			else if (i == 1)
-				pos = pos - mat[0] * 3.0;
-			else if (i == 2)
-				pos = pos - mat[2] * 3.0;
-			else
-				pos = pos + mat[2] * 3.0;
-
-			pos[1] = world.GetSurfaceY(pos[0], pos[2]) + 0.3;
-			m_aCnRTownAnchors.Insert(pos);
+			p[1] = surfaceY + 0.8;
+			vehicle.SetOrigin(p);
+			Physics physics = vehicle.GetPhysics();
+			if (physics)
+			{
+				physics.SetVelocity(vector.Zero);
+				physics.SetAngularVelocity(vector.Zero);
+			}
+			m_iCnRSnapVehicles++;
 		}
 		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! True when the position is at one of the mission's SCR_SpawnPoint entities (within 5 m).
+	protected bool CnR_IsOnSpawnPoint(vector pos)
+	{
+		array<SCR_SpawnPoint> spawnPoints = SCR_SpawnPoint.GetSpawnPoints();
+		if (!spawnPoints)
+			return false;
+
+		foreach (SCR_SpawnPoint sp : spawnPoints)
+		{
+			if (sp && vector.DistanceSqXZ(pos, sp.GetOrigin()) < 5.0 * 5.0)
+				return true;
+		}
+		return false;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Picks a random fixed spawn point (not the previous one), moved to a free terrain position
+	//! (no vehicle / character at the spot).
+	protected vector CnR_PickSpawnPos(IEntity playerEntity)
+	{
+		array<vector> candidates = {};
+
+		array<SCR_SpawnPoint> spawnPoints = SCR_SpawnPoint.GetSpawnPoints();
+		if (spawnPoints)
+		{
+			foreach (SCR_SpawnPoint sp : spawnPoints)
+			{
+				if (sp)
+					candidates.Insert(sp.GetOrigin());
+			}
+		}
+
+		if (candidates.IsEmpty() && m_aCnRLocPos)
+		{
+			foreach (vector loc : m_aCnRLocPos)
+				candidates.Insert(loc);
+		}
+
+		int count = candidates.Count();
+		if (count == 0)
+			return "0 0 0";
+
+		m_pCnRIgnoreChar = playerEntity;
+		BaseWorld world = GetGame().GetWorld();
+		int start = Math.RandomInt(0, count);
+		vector fallback = "0 0 0";
+
+		for (int attempt = 0; attempt < count; attempt++)
+		{
+			int i = (start + attempt) % count;
+			vector p = candidates[i];
+			if (world)
+				p[1] = world.GetSurfaceY(p[0], p[2]) + 0.3;
+
+			// Move off static geometry (walls, rocks): 8 m search radius around the point.
+			vector safePos;
+			if (!SCR_WorldTools.FindEmptyTerrainPosition(safePos, p, 8.0, 0.7, 2.0))
+				safePos = p;
+
+			if (fallback == "0 0 0")
+				fallback = safePos;
+
+			if (!CnR_IsSpawnSpotFree(safePos))
+				continue;
+
+			// Do not repeat the previous spawn point if another free one exists.
+			if (i != m_iCnRLastSpawnIdx || count == 1)
+			{
+				m_iCnRLastSpawnIdx = i;
+				return safePos;
+			}
+		}
+
+		return fallback;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! True when no vehicle or character (other than the teleporting player) occupies the spot.
+	protected bool CnR_IsSpawnSpotFree(vector pos)
+	{
+		BaseWorld world = GetGame().GetWorld();
+		if (!world)
+			return false;
+
+		m_bCnRSpawnBlocked = false;
+		world.QueryEntitiesBySphere(pos + Vector(0, 1.0, 0), 2.5, CnR_SpawnBlockCallback, null, EQueryEntitiesFlags.DYNAMIC);
+		return !m_bCnRSpawnBlocked;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool CnR_SpawnBlockCallback(IEntity entity)
+	{
+		if (!entity)
+			return true;
+
+		if (entity == m_pCnRIgnoreChar)
+			return true;
+
+		if (Vehicle.Cast(entity) || ChimeraCharacter.Cast(entity))
+		{
+			m_bCnRSpawnBlocked = true;
+			return false;  // stop the query
+		}
+
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Removes non-player characters (AI) a PvE scenario may have spawned - "clean" mission behaviour.
+	//! Uses the AI agent list (never touches disconnected players' bodies or player corpses).
+	protected void CnR_PurgeAI()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		AIWorld aiWorld = GetGame().GetAIWorld();
+		if (!aiWorld)
+			return;
+
+		array<AIAgent> agents = {};
+		aiWorld.GetAIAgents(agents);
+
+		array<IEntity> toDelete = {};
+		foreach (AIAgent agent : agents)
+		{
+			if (!agent)
+				continue;
+
+			IEntity entity = agent.GetControlledEntity();
+			ChimeraCharacter ch = ChimeraCharacter.Cast(entity);
+			if (!ch)
+				continue;
+
+			CharacterControllerComponent ctrl = ch.GetCharacterController();
+			if (ctrl && ctrl.IsPlayerControlled())
+				continue;
+
+			toDelete.Insert(entity);
+		}
+
+		foreach (IEntity entity : toDelete)
+			RplComponent.DeleteRplEntity(entity, false);
+
+		if (!toDelete.IsEmpty())
+			Print(string.Format("[CnR] Clean mission: removed %1 AI character(s).", toDelete.Count()), LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -509,16 +680,6 @@ modded class SCR_BaseGameMode
 		bool gotMags = inventory.TrySpawnPrefabToStorage(magPath, null, -1, EStoragePurpose.PURPOSE_ANY, null, 3);
 
 		Print(string.Format("[CnR] Robber pistol grant: pistol=%1 mags=%2", gotPistol, gotMags), LogLevel.NORMAL);
-	}
-
-	//------------------------------------------------------------------------------------------------
-	//! Approximate map grid (100 m precision) of an entity's position, e.g. "045 123".
-	protected string CnR_GetGridLabel(IEntity entity)
-	{
-		if (!entity)
-			return "unknown";
-
-		return SCR_MapEntity.GetGridLabel(entity.GetOrigin());
 	}
 
 	//------------------------------------------------------------------------------------------------

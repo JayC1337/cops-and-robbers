@@ -1,0 +1,12 @@
+SCR_AIWorld CnRAIWorld : "{70CCCF16487C927F}Prefabs/AI/SCR_AIWorld_Eden.et" {
+ coords 6400 50 6400
+}
+PerceptionManager CnRPerceptionManager : "{028DAEAD63E056BE}Prefabs/World/Game/PerceptionManager.et" {
+ coords 6400 50 6400
+}
+RadioManagerEntity CnRRadioManager : "{B8E09FAB91C4ECCD}Prefabs/Systems/Radio/RadioManager.et" {
+ coords 6400 50 6400
+}
+ScriptedChatEntity CnRChatEntity : "{F69BC912AC8236F9}Prefabs/MP/ScriptedChatEntity.et" {
+ coords 6400 50 6400
+}

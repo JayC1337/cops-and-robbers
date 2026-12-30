@@ -1,0 +1,48 @@
+SCR_SpawnPoint CnRSpawn_Montignac : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 4776 0 7087
+}
+SCR_SpawnPoint CnRSpawn_SaintPhilippe : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 4501 0 10776
+}
+SCR_SpawnPoint CnRSpawn_EntreDeux : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 5761 0 7062
+}
+SCR_SpawnPoint CnRSpawn_SaintPierre : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 9689 0 1558
+}
+SCR_SpawnPoint CnRSpawn_Morton : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 5137 0 4009
+}
+SCR_SpawnPoint CnRSpawn_Figari : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 5256 0 5341
+}
+SCR_SpawnPoint CnRSpawn_Lamentin : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 1281 0 5947
+}
+SCR_SpawnPoint CnRSpawn_Chotain : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 7088 0 6012
+}
+SCR_SpawnPoint CnRSpawn_Levie : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 7457 0 4737
+}
+SCR_SpawnPoint CnRSpawn_Durras : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 8826 0 2746
+}
+SCR_SpawnPoint CnRSpawn_Camurac : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 6594 0 3117
+}
+SCR_SpawnPoint CnRSpawn_Provins : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 5488 0 6083
+}
+SCR_SpawnPoint CnRSpawn_Kermovan : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 6359 0 9669
+}
+SCR_SpawnPoint CnRSpawn_Regina : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 7188 0 2312
+}
+SCR_SpawnPoint CnRSpawn_Villeneuve : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 2847 0 6340
+}
+SCR_SpawnPoint CnRSpawn_Tyrone : "{5392C4D80E4B18F8}Prefabs/MP/Spawning/SpawnPoint_FFA.et" {
+ coords 4949 0 9076
+}

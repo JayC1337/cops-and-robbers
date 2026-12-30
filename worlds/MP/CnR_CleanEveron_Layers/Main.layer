@@ -1,0 +1,9 @@
+SCR_FactionManager CnRFactionManager : "{A1C54BBE72C5C696}Prefabs/MP/Managers/Factions/FactionManager_FFA.et" {
+ coords 6400 50 6400
+}
+SCR_LoadoutManager CnRLoadoutManager : "{B7E5D7F4864D81C0}Prefabs/MP/Managers/Loadouts/LoadoutManager_FFA.et" {
+ coords 6400 50 6400
+}
+SCR_BaseGameMode CnRGameMode : "{1B76F75A3175E85C}Prefabs/MP/Modes/Plain/GameMode_Plain.et" {
+ coords 6400 50 6400
+}
