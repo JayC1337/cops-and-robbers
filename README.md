@@ -16,7 +16,8 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | **v0.5** | + approximate position in every crime message (`SCR_MapEntity.GetGridLabel`, 100 m grid) → `… near grid 045 123` | **published as 1.0.2**, live on the server |
 | **v0.6** | + getaway car: `M151A2_transport_MERDC` spawned 3 m beside the robber's spawn point (`GetGame().SpawnEntityPrefab`), not announced in chat | **published as 1.0.4**, live on the server |
 | **v0.7** | + town spawn (every player teleported to Kermovan beside mission trucks, 4 anchors per vehicle, 1.5 s after spawn) + robber gets M9 pistol + 3 mags; getaway-car spawn removed | **published as 1.0.8**, live on the server |
-| v0.8 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
+| **v0.8** | fix: town teleport via `SCR_Global.TeleportPlayer` (plain `SetOrigin` was overwritten by the owning client); M9 grant skipped when the loadout already has an M9 | **published as 1.0.9**, live on the server |
+| v0.9 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
 
@@ -45,9 +46,11 @@ docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference
   + heat 2, then a 30 s re-alert cooldown while still speeding.
 - Every crime message (theft, speeding, murder) ends with `near grid <label>`, computed from the entity origin via
   `SCR_MapEntity.GetGridLabel(pos)` (static pure function, default 100 m resolution).
-- Town spawn: 1.5 s after a player spawns, `CnR_TeleportToTown` moves the character (`entity.SetOrigin`)
-  to an anchor beside a mission-placed vehicle in **Kermovan** (Everon centre `6359, 9668`, radius 220 m,
-  collected at game start via `BaseWorld.QueryEntitiesBySphere(..., EQueryEntitiesFlags.DYNAMIC)` + `Vehicle.Cast`).
+- Town spawn: 1.5 s after a player spawns, `CnR_TeleportToTown` moves the player with
+  `SCR_Global.TeleportPlayer(playerId, pos)` (the engine helper used by editor/GM teleports — plain
+  `SetOrigin` was overwritten by the owning client) to an anchor beside a mission-placed vehicle in
+  **Kermovan** (Everon centre `6359, 9668`, radius 220 m, collected at game start via
+  `BaseWorld.QueryEntitiesBySphere(..., EQueryEntitiesFlags.DYNAMIC)` + `Vehicle.Cast`).
   Per vehicle 4 anchors (3 m right / left / rear / front, y from `BaseWorld.GetSurfaceY`), capped at 12 —
   in Combat Ops Everon that is the two Ural trucks at Kermovan → 8 anchors. Fallback: an 8-point 6 m ring
   around the centre. The robber also gets an **M9 + 3× 15rd magazines**
