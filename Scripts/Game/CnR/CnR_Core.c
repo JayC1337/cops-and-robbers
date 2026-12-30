@@ -1,10 +1,10 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.7)
+//! Cops and Robbers - prototype core (v0.8)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.7 scope:
+//! v0.8 scope:
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
 //!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
@@ -14,7 +14,8 @@
 //!    broadcast + heat, re-alerted every 30 s while still speeding
 //!  - crime messages carry an approximate map grid (100 m, SCR_MapEntity.GetGridLabel)
 //!  - town spawn: every player is teleported to Kermovan, next to the mission-placed vehicles
-//!  - robber gets an M9 pistol + 3 magazines after the town teleport
+//!    (SCR_Global.TeleportPlayer; entity.SetOrigin alone was overwritten by the owning client)
+//!  - robber gets an M9 pistol + 3 magazines if his loadout has no handgun yet
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
 //! No own scenario, loadouts or economy yet.
 //------------------------------------------------------------------------------------------------
@@ -67,8 +68,8 @@ modded class SCR_BaseGameMode
 		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
 		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
 
-		Print("[CnR] GameMode started (v0.7).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.7 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.8).", LogLevel.NORMAL);
+		CnR_Broadcast("[CnR] Cops and Robbers v0.8 - first player to spawn is the robber, everyone else is police.");
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -228,8 +229,15 @@ modded class SCR_BaseGameMode
 		m_iCnRAnchorCursor++;
 		vector pos = m_aCnRTownAnchors[idx];
 
-		ent.SetOrigin(pos);
-		Print("[CnR] Player " + playerId + " spawned in town near grid " + CnR_GetGridLabel(ent), LogLevel.NORMAL);
+		// entity.SetOrigin alone gets overwritten by the owning client - TeleportPlayer is the engine-safe way.
+		bool teleported = SCR_Global.TeleportPlayer(playerId, pos);
+		if (!teleported)
+		{
+			ent.SetOrigin(pos);
+			Print("[CnR] Town spawn: TeleportPlayer failed, used SetOrigin fallback.", LogLevel.WARNING);
+		}
+
+		Print("[CnR] Player " + playerId + " teleported to town near grid " + CnR_GetGridLabel(ent), LogLevel.NORMAL);
 
 		if (playerId == m_iCnRRobberId)
 			CnR_GiveRobberPistol(playerId);
@@ -333,6 +341,14 @@ modded class SCR_BaseGameMode
 		if (!pistolPrefab || !magPrefab)
 		{
 			Print("[CnR] Robber pistol: prefab could not be loaded.", LogLevel.WARNING);
+			return;
+		}
+
+		// The mission loadout may already hand out an M9 + magazines - do not duplicate it then.
+		int existingM9 = inventory.CountItem(SCR_ResourceNamePredicate("{1353C6EAD1DCFE43}Prefabs/Weapons/Handguns/M9/Handgun_M9.et"), EStoragePurpose.PURPOSE_ANY);
+		if (existingM9 > 0)
+		{
+			Print("[CnR] Robber pistol: loadout already has an M9, skipping the grant.", LogLevel.NORMAL);
 			return;
 		}
 
