@@ -1,8 +1,11 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.10)
+//! Cops and Robbers - prototype core (v0.11)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
+//!
+//! v0.11: role check in the 1 Hz tick - a reconnect into a persisted character does not raise
+//! OnPlayerSpawned, so roles (and the town teleport) are ensured there as well.
 //!
 //! v0.10 scope (after an Antigravity code review):
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police; disconnect of the
@@ -78,7 +81,7 @@ modded class SCR_BaseGameMode
 		// Collect the town spawn anchors (mission vehicles) once the scenario has placed them.
 		GetGame().GetCallqueue().CallLater(CnR_BuildTownAnchors, 8000, false);
 
-		Print("[CnR] GameMode started (v0.10).", LogLevel.NORMAL);
+		Print("[CnR] GameMode started (v0.11).", LogLevel.NORMAL);
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -95,10 +98,20 @@ modded class SCR_BaseGameMode
 		if (!Replication.IsServer())
 			return;
 
-		string playerName = GetGame().GetPlayerManager().GetPlayerName(playerId);
-
 		// Move every player to a random spawn anchor next to a mission vehicle shortly after spawning.
 		GetGame().GetCallqueue().CallLater(CnR_TeleportToTown, 1500, false, playerId);
+
+		CnR_AssignRole(playerId);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Role assignment, shared by the spawn event and the 1 Hz role check.
+	protected void CnR_AssignRole(int playerId)
+	{
+		if (!Replication.IsServer())
+			return;
+
+		string playerName = GetGame().GetPlayerManager().GetPlayerName(playerId);
 
 		if (m_iCnRRobberId == 0)
 		{
@@ -117,6 +130,32 @@ modded class SCR_BaseGameMode
 		m_aCnRCops.Insert(playerId);
 		Print("[CnR] Cop: player " + playerId + " (" + playerName + ")", LogLevel.NORMAL);
 		CnR_Broadcast(string.Format("[DISPATCH] %1 joined the police. Police tier %2, heat %3.", playerName, m_iCnRTier, m_iCnRHeat));
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Catches players whose spawn did not raise OnPlayerSpawned (e.g. a reconnect into a persisted
+	//! character). Runs once per second before the crime tick.
+	protected void CnR_EnsureRoles()
+	{
+		PlayerManager pm = GetGame().GetPlayerManager();
+		if (!pm)
+			return;
+
+		array<int> players = {};
+		int count = pm.GetPlayers(players);
+		for (int i = 0; i < count; i++)
+		{
+			int pid = players[i];
+			if (pid == m_iCnRRobberId || m_aCnRCops.Contains(pid))
+				continue;
+
+			if (!pm.GetPlayerControlledEntity(pid))
+				continue;
+
+			Print("[CnR] Role check: player " + pid + " had no role yet (no spawn event).", LogLevel.NORMAL);
+			CnR_AssignRole(pid);
+			GetGame().GetCallqueue().CallLater(CnR_TeleportToTown, 500, false, pid);
+		}
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -218,6 +257,8 @@ modded class SCR_BaseGameMode
 	{
 		if (!Replication.IsServer())
 			return;
+
+		CnR_EnsureRoles();
 
 		if (m_iCnRRobberId == 0)
 			return;
