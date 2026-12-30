@@ -1,10 +1,10 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.5)
+//! Cops and Robbers - prototype core (v0.6)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.5 scope:
+//! v0.6 scope:
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
 //!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
@@ -13,8 +13,9 @@
 //!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
 //!    broadcast + heat, re-alerted every 30 s while still speeding
 //!  - crime messages carry an approximate map grid (100 m, SCR_MapEntity.GetGridLabel)
+//!  - getaway car: a vanilla jeep (M151A2) is spawned next to the robber's spawn point
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
-//! No spawns, teleports, loadouts, economy or own scenario yet.
+//! No spawns, teleports, loadouts, economy or own scenario yet (only the getaway car prefab).
 //------------------------------------------------------------------------------------------------
 modded class SCR_BaseGameMode
 {
@@ -51,8 +52,8 @@ modded class SCR_BaseGameMode
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
-		Print("[CnR] GameMode started (v0.5).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.5 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.6).", LogLevel.NORMAL);
+		CnR_Broadcast("[CnR] Cops and Robbers v0.6 - first player to spawn is the robber, everyone else is police.");
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -68,6 +69,8 @@ modded class SCR_BaseGameMode
 			m_iCnRRobberId = playerId;
 			Print("[CnR] Robber: player " + playerId + " (" + playerName + ")", LogLevel.NORMAL);
 			CnR_Broadcast(string.Format("[DISPATCH] %1 is the robber. Everyone else is police.", playerName));
+			// Give the robber a getaway car a moment after his spawn was processed.
+			GetGame().GetCallqueue().CallLater(CnR_SpawnRobberCar, 1500, false);
 			return;
 		}
 
@@ -178,6 +181,51 @@ modded class SCR_BaseGameMode
 				m_iCnRSpeedCooldown = 30;
 			}
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Spawns a vanilla jeep next to the robber's spawn position (getaway car).
+	protected void CnR_SpawnRobberCar()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		if (m_iCnRRobberId == 0)
+			return;
+
+		ChimeraCharacter robberChar = ChimeraCharacter.Cast(GetGame().GetPlayerManager().GetPlayerControlledEntity(m_iCnRRobberId));
+		if (!robberChar)
+		{
+			Print("[CnR] Getaway car: robber has no character yet.", LogLevel.WARNING);
+			return;
+		}
+
+		Resource carPrefab = Resource.Load("{94DE32169691AC34}Prefabs/Vehicles/Wheeled/M151A2/M151A2_transport_MERDC.et");
+		if (!carPrefab)
+		{
+			Print("[CnR] Getaway car: prefab could not be loaded.", LogLevel.WARNING);
+			return;
+		}
+
+		vector mat[4];
+		robberChar.GetWorldTransform(mat);
+		// Park it 3 m to the side (local X axis) of the spawn point, same heading.
+		mat[3] = mat[3] + mat[0] * 3.0;
+
+		EntitySpawnParams params = EntitySpawnParams();
+		params.TransformMode = ETransformMode.WORLD;
+		params.Transform = mat;
+
+		IEntity car = GetGame().SpawnEntityPrefab(carPrefab, GetGame().GetWorld(), params);
+		if (!car)
+		{
+			Print("[CnR] Getaway car: spawn failed.", LogLevel.WARNING);
+			return;
+		}
+
+		string grid = CnR_GetGridLabel(car);
+		Print("[CnR] Getaway car spawned near grid " + grid, LogLevel.NORMAL);
+		CnR_Broadcast(string.Format("[CnR] A getaway car is parked near the robber's spawn (grid %1).", grid));
 	}
 
 	//------------------------------------------------------------------------------------------------
