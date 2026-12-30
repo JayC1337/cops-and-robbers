@@ -15,7 +15,7 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | **v0.4** | + speeding: 1 Hz physics speed poll (`IEntity.GetPhysics().GetVelocity().Length() * 3.6`), over 80 km/h → `[DISPATCH] Speeding! … km/h` + heat 2, re-alert every 30 s | **published as 1.0.1**, live on the server |
 | **v0.5** | + approximate position in every crime message (`SCR_MapEntity.GetGridLabel`, 100 m grid) → `… near grid 045 123` | **published as 1.0.2**, live on the server |
 | **v0.6** | + getaway car: `M151A2_transport_MERDC` spawned 3 m beside the robber's spawn point (`GetGame().SpawnEntityPrefab`), not announced in chat | **published as 1.0.4**, live on the server |
-| **v0.7** | + town spawn (every player teleported to Montignac beside mission-placed cars, 1.5 s after spawn) + robber gets M9 pistol + 3 mags; getaway-car spawn removed | written, publishing as 1.0.5 |
+| **v0.7** | + town spawn (every player teleported to Kermovan beside mission trucks, 4 anchors per vehicle, 1.5 s after spawn) + robber gets M9 pistol + 3 mags; getaway-car spawn removed | **published as 1.0.8**, live on the server |
 | v0.8 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
@@ -46,10 +46,11 @@ docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference
 - Every crime message (theft, speeding, murder) ends with `near grid <label>`, computed from the entity origin via
   `SCR_MapEntity.GetGridLabel(pos)` (static pure function, default 100 m resolution).
 - Town spawn: 1.5 s after a player spawns, `CnR_TeleportToTown` moves the character (`entity.SetOrigin`)
-  to an anchor beside a mission-placed vehicle in **Montignac** (Everon centre `4775, 7094`, radius 220 m,
-  collected once via `BaseWorld.QueryEntitiesBySphere(..., EQueryEntitiesFlags.DYNAMIC)` + `Vehicle.Cast`).
-  Anchors are the vehicle origin + 2.8 m along local X, y from `BaseWorld.GetSurfaceY`. Fallback: an 8-point
-  6 m ring around the centre. The robber also gets an **M9 + 3× 15rd magazines**
+  to an anchor beside a mission-placed vehicle in **Kermovan** (Everon centre `6359, 9668`, radius 220 m,
+  collected at game start via `BaseWorld.QueryEntitiesBySphere(..., EQueryEntitiesFlags.DYNAMIC)` + `Vehicle.Cast`).
+  Per vehicle 4 anchors (3 m right / left / rear / front, y from `BaseWorld.GetSurfaceY`), capped at 12 —
+  in Combat Ops Everon that is the two Ural trucks at Kermovan → 8 anchors. Fallback: an 8-point 6 m ring
+  around the centre. The robber also gets an **M9 + 3× 15rd magazines**
   (`Prefabs/Weapons/Handguns/M9/Handgun_M9.et`, `Prefabs/Weapons/Magazines/Magazine_9x19_M9_15rnd_Ball.et`,
   inserted with `SCR_InventoryStorageManagerComponent.InsertItem`).
 - Chat output to all clients via broadcast RPC (`RplRcver.Broadcast`), displayed with
