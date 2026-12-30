@@ -1,10 +1,10 @@
 //------------------------------------------------------------------------------------------------
-//! Cops and Robbers - prototype core (v0.4)
+//! Cops and Robbers - prototype core (v0.5)
 //!
 //! Hooks SCR_BaseGameMode (replicated). Script-only: runs on any scenario whose game mode
 //! derives from SCR_BaseGameMode (vanilla Everon scenarios included).
 //!
-//! v0.4 scope:
+//! v0.5 scope:
 //!  - role bookkeeping: first player to spawn = robber, everyone else = police
 //!  - server -> all clients chat broadcasts via RPC (roles, kills, crimes, upgrade tiers)
 //!  - kill hook: robber killed => police win message; robber kills an AI => murder heat
@@ -12,6 +12,7 @@
 //!    .GetVehicle()) => vehicle theft heat + [DISPATCH] broadcast
 //!  - speeding: while the robber is in a vehicle, physics speed > 80 km/h => [DISPATCH]
 //!    broadcast + heat, re-alerted every 30 s while still speeding
+//!  - crime messages carry an approximate map grid (100 m, SCR_MapEntity.GetGridLabel)
 //!  - heat counter + upgrade tier thresholds 10 / 25 / 50
 //! No spawns, teleports, loadouts, economy or own scenario yet.
 //------------------------------------------------------------------------------------------------
@@ -50,8 +51,8 @@ modded class SCR_BaseGameMode
 		// Server-side crime polling (vehicle theft, speeding). 1 Hz is plenty for car swaps.
 		GetGame().GetCallqueue().CallLater(CnR_Tick, 1000, true);
 
-		Print("[CnR] GameMode started (v0.4).", LogLevel.NORMAL);
-		CnR_Broadcast("[CnR] Cops and Robbers v0.4 - first player to spawn is the robber, everyone else is police.");
+		Print("[CnR] GameMode started (v0.5).", LogLevel.NORMAL);
+		CnR_Broadcast("[CnR] Cops and Robbers v0.5 - first player to spawn is the robber, everyone else is police.");
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -109,8 +110,10 @@ modded class SCR_BaseGameMode
 
 		if (killerId == m_iCnRRobberId)
 		{
-			Print("[CnR] Robber killed victim (playerId " + victimId + ")", LogLevel.NORMAL);
-			CnR_Broadcast("[DISPATCH] The robber has killed someone.");
+			IEntity robberEntity = GetGame().GetPlayerManager().GetPlayerControlledEntity(m_iCnRRobberId);
+			string grid = CnR_GetGridLabel(robberEntity);
+			Print("[CnR] Robber killed victim (playerId " + victimId + ") near grid " + grid, LogLevel.NORMAL);
+			CnR_Broadcast(string.Format("[DISPATCH] The robber has killed someone near grid %1.", grid));
 			CnR_AddHeat(3, "murder");
 		}
 	}
@@ -152,8 +155,9 @@ modded class SCR_BaseGameMode
 		{
 			m_pCnRLastVehicle = vehicle;
 			string vehicleName = FilePath.StripPath(vehicle.GetPrefabData().GetPrefabName().GetPath());
-			Print("[CnR] Robber entered vehicle " + vehicleName, LogLevel.NORMAL);
-			CnR_Broadcast(string.Format("[DISPATCH] Vehicle theft! The robber took a %1.", vehicleName));
+			string theftGrid = CnR_GetGridLabel(vehicle);
+			Print("[CnR] Robber entered vehicle " + vehicleName + " near grid " + theftGrid, LogLevel.NORMAL);
+			CnR_Broadcast(string.Format("[DISPATCH] Vehicle theft! The robber took a %1 near grid %2.", vehicleName, theftGrid));
 			CnR_AddHeat(5, "vehicle theft");
 		}
 
@@ -167,12 +171,23 @@ modded class SCR_BaseGameMode
 			if (speedKmh > m_fCnRSpeedLimitKmh)
 			{
 				int speedInt = Math.Round(speedKmh);
-				Print("[CnR] Robber speeding: " + speedInt + " km/h (limit " + Math.Round(m_fCnRSpeedLimitKmh) + ")", LogLevel.NORMAL);
-				CnR_Broadcast(string.Format("[DISPATCH] Speeding! The robber is doing %1 km/h (limit %2).", speedInt, Math.Round(m_fCnRSpeedLimitKmh)));
+				string speedGrid = CnR_GetGridLabel(vehicle);
+				Print("[CnR] Robber speeding: " + speedInt + " km/h (limit " + Math.Round(m_fCnRSpeedLimitKmh) + ") near grid " + speedGrid, LogLevel.NORMAL);
+				CnR_Broadcast(string.Format("[DISPATCH] Speeding! The robber is doing %1 km/h (limit %2) near grid %3.", speedInt, Math.Round(m_fCnRSpeedLimitKmh), speedGrid));
 				CnR_AddHeat(2, "speeding");
 				m_iCnRSpeedCooldown = 30;
 			}
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Approximate map grid (100 m precision) of an entity's position, e.g. "045 123".
+	protected string CnR_GetGridLabel(IEntity entity)
+	{
+		if (!entity)
+			return "unknown";
+
+		return SCR_MapEntity.GetGridLabel(entity.GetOrigin());
 	}
 
 	//------------------------------------------------------------------------------------------------
