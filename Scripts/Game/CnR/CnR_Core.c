@@ -225,7 +225,6 @@ modded class SCR_BaseGameMode
 
 		string grid = CnR_GetGridLabel(car);
 		Print("[CnR] Getaway car spawned near grid " + grid, LogLevel.NORMAL);
-		CnR_Broadcast(string.Format("[CnR] A getaway car is parked near the robber's spawn (grid %1).", grid));
 	}
 
 	//------------------------------------------------------------------------------------------------
