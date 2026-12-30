@@ -17,7 +17,9 @@ Target: **one robber against everyone else as police**, vanilla content, server 
 | **v0.6** | + getaway car: `M151A2_transport_MERDC` spawned 3 m beside the robber's spawn point (`GetGame().SpawnEntityPrefab`), not announced in chat | **published as 1.0.4**, live on the server |
 | **v0.7** | + town spawn (every player teleported to Kermovan beside mission trucks, 4 anchors per vehicle, 1.5 s after spawn) + robber gets M9 pistol + 3 mags; getaway-car spawn removed | **published as 1.0.8**, live on the server |
 | **v0.8** | fix: town teleport via `SCR_Global.TeleportPlayer` (plain `SetOrigin` was overwritten by the owning client); M9 grant skipped when the loadout already has an M9 | **published as 1.0.9**, live on the server |
-| v0.9 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
+| **v0.9** | random spawn anchor per spawn out of 4 spots around every mission vehicle (whole-map scan, 28 anchors); crime messages use a coarse region ("south of Montignac" / "in Kermovan") instead of the 100 m grid | superseded by 1.0.10 |
+| **v0.10** | fixes from an Antigravity (`agy`) code review: AI kills via `OnControllableDestroyed` + suicide handling, client-side teleport via `RpcDo_CnR_Teleport` → `SCR_Global.TeleportLocalPlayer`, `CnR_Broadcast` local echo, M9 via `TrySpawnPrefabToStorage` + `CountItem`, 2D region distance (`vector.DistanceSqXZ`), `Math.RandomInt(0, count)` upper bound, driver-only + `Vehicle.Cast` + alive check in `CnR_Tick`, robber disconnect reset, callback cleanup on game end, horizontal-only speed | **published as 1.0.10**, live on the server |
+| v0.11 | own GameMode prefab + Everon scenario (spawns, loadouts), police upgrades after heat, jail / win conditions, round reset | planned |
 
 **Addon GUID: `BAB0628772521366`** · ID `CopsAndRobbers` · base dependency `58D0FB3206B6F859`.
 
@@ -30,7 +32,7 @@ WORKSHOP.md                     English Workshop page text (title, summary, desc
 docs/ofp-cnr-5.1d.md            Original 2003 OFP mission description (reference)
 ```
 
-## What the mod does (v0.7)
+## What the mod does (v0.10)
 
 - `modded class SCR_BaseGameMode`, hooks `OnGameStart()`.
 - Server side: `GetOnPlayerSpawned().Insert(...)` → first player to spawn becomes the **robber**
